@@ -263,7 +263,7 @@ def prob_in_ellipse(mu, Sigma, x):
       i.e. the probability that the Mahalanobis distance of X from mu is at most that of x.
     """
     std_units = mahalanobis_distance(mu, x, Sigma)
-    return stats.chi2(3).cdf(pow(std_units, 2))
+    return stats.chi2(len(x)).cdf(pow(std_units, 2))
 
 
 def prob_linear_exceeds(mu, Sigma, a, c):
