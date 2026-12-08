@@ -2,12 +2,15 @@
 # ID1:
 # ID2:
 #####################
+import itertools
+import math
 
 # imports
 import numpy as np
 import pandas as pd
 from scipy import stats
 import matplotlib.pyplot as plt
+
 
 # IMPORTANT - read before you start
 # * Do NOT change the names of the functions or the names/order of their parameters.
@@ -27,7 +30,12 @@ def exempt_bills(mu=225, sigma=55, threshold=60, households=18000, months=12):
     Returns:
     - a float: the expected number of exempt bills (over all households and months).
     """
-    pass
+
+    randomistan_electric_bills_dist = stats.norm(loc=mu, scale=sigma)
+    p_exempted = randomistan_electric_bills_dist.cdf(threshold)
+
+    expected_exempted_bills = p_exempted * households * months
+    return expected_exempted_bills
 
 
 def exemption_cost(mu=225, sigma=55, threshold=60, households=18000, months=12):
@@ -36,7 +44,19 @@ def exemption_cost(mu=225, sigma=55, threshold=60, households=18000, months=12):
     - a float: the expected total amount (in RCU) of the exempt bills, i.e. households * months * E[X * 1{0 < X < threshold}]
       (under the normal model a bill can be negative; a negative bill costs nothing).
     """
-    pass
+
+    randomistan_electric_bills_dist = stats.norm(loc=mu, scale=sigma)
+
+    pdf_diffs = randomistan_electric_bills_dist.pdf(threshold) - randomistan_electric_bills_dist.pdf(
+        0)
+
+    cdf_diffs = randomistan_electric_bills_dist.cdf(threshold) - randomistan_electric_bills_dist.cdf(
+        0)
+
+    expected_value_of_exempted_bill_in_rcu = mu * cdf_diffs - pow(sigma, 2) * pdf_diffs
+    expected_total_city_cost_from_exempted = households * months * expected_value_of_exempted_bill_in_rcu
+
+    return expected_total_city_cost_from_exempted
 
 
 def clt_error(n=10, c=1.0):
@@ -46,7 +66,16 @@ def clt_error(n=10, c=1.0):
     Returns:
     - a float: | P(S_n <= n + c * sqrt(n)) - Phi(c) |, computed exactly (Phi = standard normal CDF).
     """
-    pass
+    rate = n + c * np.sqrt(n)
+    # t = n + c*sqrt(n)
+    # P(S_n <= t) == P(N(t) >= n) == 1 - P(N(t) < n-1)
+    prob_n_events = stats.poisson.sf(n - 1, mu=rate)
+
+    std_norm = stats.norm(0, 1)
+    phi_c = float(std_norm.cdf(c))
+
+    clt_error = float(abs(prob_n_events - phi_c))
+    return clt_error
 
 
 def clt_min_n(c=1.0, eps=0.01):
@@ -54,7 +83,24 @@ def clt_min_n(c=1.0, eps=0.01):
     Returns:
     - an int: the smallest n >= 1 with clt_error(n, c) <= eps.
     """
-    pass
+    # Step 1: Double n until error drops below tolerance (Exponential Search)
+    low = 1
+    high = 1
+    while clt_error(high, c) >= eps:
+        low = high
+        high *= 2
+        if high > 10 ** 15:  # Safety cap for floating-point limits
+            raise ValueError("n exceeds 64-bit float precision limits")
+
+    # Step 2: Binary search between low and high
+    while low < high:
+        mid = (low + high) // 2
+        if clt_error(mid, c) < eps:
+            high = mid
+        else:
+            low = mid + 1
+
+    return low
 
 
 ### Question 2 ###
@@ -64,7 +110,13 @@ def lognormal_params(mean=100.0, median=60.0):
     Returns:
     - a tuple of 2 floats (mu, sigma): the parameters of the log-normal distribution with this mean and median.
     """
-    pass
+
+    # median = e^mu
+    mu = np.log(median)
+
+    # mean = e^(mu + (sigma^2)/2)
+    sigma = np.sqrt((np.log(mean) - mu) * 2)
+    return mu, sigma
 
 
 def top_share(mean=100.0, median=60.0, q=0.2):
@@ -75,7 +127,18 @@ def top_share(mean=100.0, median=60.0, q=0.2):
     - a float: the fraction of the total expected mass E[Y] that comes from the top q fraction of the population,
       i.e. E[Y * 1{Y > y_q}] / E[Y] where P(Y > y_q) = q.
     """
-    pass
+    mu, sigma = lognormal_params(mean, median)
+    Y = stats.lognorm(s=sigma, loc=0, scale=np.exp(mu))
+    X = stats.norm()
+    q = 0.2
+
+    top_20_percent_comments_length_cutoff = Y.isf(q)
+
+    # E[Y1{Y>y_q}] = integral from y_q to infinity of y * Y.pdf(y) dy = weighted sum of the interval y_q to infinity
+    # that is equal to => mean * [1-X.cdf((log(t) - (mu + pow(sigma,2)))/sigma)) after calculating the integral
+    z_t = (np.log(top_20_percent_comments_length_cutoff) - (mu + pow(sigma, 2))) / sigma
+    expected_value_top_percentile = X.sf(z_t)
+    return expected_value_top_percentile
 
 
 def tail_crossing(mu=0.0, sigma=1.0, lam=1.0):
@@ -90,6 +153,25 @@ def tail_crossing(mu=0.0, sigma=1.0, lam=1.0):
 
 ### Question 3 ###
 
+def convoluted_geometric_cdf(rates, L, M):
+    steps = np.arange(M + 1)
+
+    # Starting with 1.0 chance that we have 0 jobs finished before moving a station
+    chances = np.array([1.0])
+
+    for rate in rates:
+        station = stats.geom(rate / L).pmf(steps)
+        # print(f"Station {rate}: {station}")
+        chances = np.convolve(chances, station)[:M + 1]
+
+    # Create a CDF vector for all stations
+    chance_by_each_station = np.cumsum(chances)
+    # print(chance_by_each_station)
+
+    # Return the CDF of the chances of up to station M
+    return chance_by_each_station
+
+
 def hypoexp_cdf(rates=(1.0, 2.0, 3.0), t=1.0):
     """
     X_1, ..., X_k are independent, X_i ~ Exp(rates[i - 1]), i.e. rates = (lambda_1, ..., lambda_k).
@@ -98,7 +180,21 @@ def hypoexp_cdf(rates=(1.0, 2.0, 3.0), t=1.0):
     Returns:
     - a float: P(X_1 + ... + X_k <= t), with an absolute error below 1e-10.
     """
-    pass
+    threshold = 1e-10
+    L = max(rates)
+    N_t = stats.poisson(L * t)
+    M = 1
+
+    # Improve to binary search
+    while N_t.sf(M) > threshold:
+        M += 1
+
+    Gi_sum_cdf = convoluted_geometric_cdf(rates, L, M)
+    N_t_chances = np.array(N_t.pmf(np.arange(M + 1)))
+
+    # Element-wise multiplication
+    chance_to_finish_by_t = N_t_chances @ Gi_sum_cdf
+    return chance_to_finish_by_t
 
 
 def first_to_k(rates=(1.0, 2.0, 3.0), k=5):
@@ -108,7 +204,42 @@ def first_to_k(rates=(1.0, 2.0, 3.0), k=5):
     Returns:
     - a float: the probability that process 0 (rate rates[0]) is the first process to accumulate k events.
     """
-    pass
+    p_process = rates / np.sum(rates)
+
+    not_first_process_events = 0
+    n_processes = len(rates)
+    first_process_events_occurred = k - 1
+    # For any order of up to k-1 events that were NOT the first process (len(rates) - 1 processes)
+    # We iterate over 0 other processes events occurred (no others), up to N-1*K-1 events occurred (all events were others)
+    # to get the probability of those, and then we will multiply by the chance that there were K-1 events of the First.
+
+    # All possible OTHER processes tha can have 0 to k-1 events occurred
+    for others_counts in itertools.product(range(k), repeat=n_processes - 1):
+        # print("others counts ", others_counts)
+        total_possible_others_events = sum(others_counts)
+        total_events_before_first_wins = first_process_events_occurred + total_possible_others_events
+        # print("events before win:", total_events_before_first_wins)
+        # All possible events of first process
+        denominator = math.factorial(first_process_events_occurred)
+        # Now we add all others processes possible events
+        for others_possible_count in others_counts:
+            # print("Others possible count", others_possible_count)
+            denominator *= math.factorial(others_possible_count)
+
+        # print("denom:", denominator)
+        number_of_orders = math.factorial(total_events_before_first_wins) // denominator
+        # print("orders:", number_of_orders)
+
+        probability_of_these_other_events = np.prod(p_process[1:] ** np.asarray(others_counts))
+
+        not_first_process_events += number_of_orders * probability_of_these_other_events
+
+    # N choose K * k-1 events of first * not the first process had k-1 events or less
+    p_next_event_first_must_win = pow(p_process[0], first_process_events_occurred) * not_first_process_events
+
+    # p_first_next_wins = *pow(p_first_process, k - 1) *
+    p_first_to_k = p_next_event_first_must_win * p_process[0]
+    return p_first_to_k
 
 
 ### Question 4 ###
@@ -142,7 +273,14 @@ def mle_censored_exponential(times, censored):
     Returns:
     - a float: the maximum likelihood estimate of the rate lambda of an exponential distribution.
     """
-    pass
+    time_data = times
+    censored_data = censored
+    indices_of_censored_data = [i for i, censored in enumerate(censored_data) if censored]
+    filtered_data = np.delete(time_data, indices_of_censored_data)
+
+    # Statquest development of the derivative of exponent LL equation to find the maximum LL
+    estimated_lambda = len(filtered_data) / sum(time_data)
+    return estimated_lambda
 
 
 def em_coins(sequences, p_init=(0.6, 0.5), w_init=(0.5, 0.5), n_iter=10):
@@ -155,7 +293,64 @@ def em_coins(sequences, p_init=(0.6, 0.5), w_init=(0.5, 0.5), n_iter=10):
     Returns:
     - a tuple (p, w) of two 1-d numpy arrays (same order of coins as p_init).
     """
-    pass
+    # Missing data is which coin was selected, otherwise, we could have estimated the Probabilities of each coin, from MLE
+    # So we need to do EM estimation because we have missing data
+
+    # We start by counting the H and T in each experiment
+    H_counts = [experiment.count("H") for experiment in sequences]
+    T_counts = [experiment.count("T") for experiment in sequences]
+
+    estimated_p_a = p_init[0]
+    estimated_p_b = p_init[1]
+    estimated_w_a = w_init[0]
+    estimated_w_b = w_init[1]
+
+    for i in range(n_iter):
+        H_attributed_to_coin_A = {}
+        T_attributed_to_coin_A = {}
+        H_attributed_to_coin_B = {}
+        T_attributed_to_coin_B = {}
+
+        expected_sequences_sum_A = 0
+        expected_sequences_sum_B = 0
+
+        # Expectation step:
+        for experiment in range(len(sequences)):
+            experiment_Hs = H_counts[experiment]
+            experiment_Ts = T_counts[experiment]
+
+            likelihood_with_a = estimated_w_a * pow(estimated_p_a, experiment_Hs) * pow(1 - estimated_p_a,
+                                                                                        experiment_Ts)
+            likelihood_with_b = estimated_w_b * pow(estimated_p_b, experiment_Hs) * pow(1 - estimated_p_b,
+                                                                                        experiment_Ts)
+            total_likelihood = likelihood_with_a + likelihood_with_b
+            p_experiment_with_coin_a = likelihood_with_a / total_likelihood
+            p_experiment_with_coin_b = likelihood_with_b / total_likelihood
+
+            expected_sequences_sum_A += p_experiment_with_coin_a
+            expected_sequences_sum_B += p_experiment_with_coin_b
+
+            H_attributed_to_coin_A[experiment] = p_experiment_with_coin_a * experiment_Hs
+            T_attributed_to_coin_A[experiment] = p_experiment_with_coin_a * experiment_Ts
+            H_attributed_to_coin_B[experiment] = p_experiment_with_coin_b * experiment_Hs
+            T_attributed_to_coin_B[experiment] = p_experiment_with_coin_b * experiment_Ts
+
+        # Maximization Step:
+        A_total_H = sum(H_attributed_to_coin_A.values())
+        A_total_T = sum(T_attributed_to_coin_A.values())
+        estimated_p_a = A_total_H / (A_total_H + A_total_T)
+
+        B_total_H = sum(H_attributed_to_coin_B.values())
+        B_total_T = sum(T_attributed_to_coin_B.values())
+        estimated_p_b = B_total_H / (B_total_H + B_total_T)
+
+        estimated_w_a = expected_sequences_sum_A / len(sequences)
+        estimated_w_b = expected_sequences_sum_B / len(sequences)
+
+    return (
+        np.asarray((estimated_p_a, estimated_p_b)),
+        np.asarray((estimated_w_a, estimated_w_b)),
+    )
 
 
 def em_gmm_shared_sigma(x, mus_init=(0.0, 5.0), sigma_init=1.0, ws_init=(0.5, 0.5), n_iter=20):
