@@ -243,6 +243,18 @@ def first_to_k(rates=(1.0, 2.0, 3.0), k=5):
 
 
 ### Question 4 ###
+def mahalanobis_distance(centroid, data_point, covariance_matrix):
+    centroid = np.asarray(centroid)
+    data_point = np.asarray(data_point)
+    cov_mat = np.asarray(covariance_matrix)
+
+    cov_mat_inverse = np.linalg.inv(np.matrix(cov_mat))
+    diff_vec = data_point - centroid
+
+    product = diff_vec.T @ cov_mat_inverse @ diff_vec
+
+    return np.sqrt(product).item()
+
 
 def prob_in_ellipse(mu, Sigma, x):
     """
@@ -250,7 +262,8 @@ def prob_in_ellipse(mu, Sigma, x):
     - a float: P(X is inside the probability ellipse (ellipsoid) of X ~ N(mu, Sigma) that passes through the point x),
       i.e. the probability that the Mahalanobis distance of X from mu is at most that of x.
     """
-    pass
+    std_units = mahalanobis_distance(mu, x, Sigma)
+    return stats.chi2(3).cdf(pow(std_units, 2))
 
 
 def prob_linear_exceeds(mu, Sigma, a, c):
@@ -258,7 +271,16 @@ def prob_linear_exceeds(mu, Sigma, a, c):
     Returns:
     - a float: P(a . X > c) for X ~ N(mu, Sigma) (a is a 1-d array of length d, c is a number, '.' is the dot product).
     """
-    pass
+    weights = np.asarray(a)
+
+    new_mean = np.dot(weights, mu)
+
+    new_std = np.sqrt(weights.transpose() @ Sigma @ weights)
+
+    X_vector = stats.norm(loc=new_mean, scale=new_std)
+
+    P_linear = X_vector.sf(c)
+    return P_linear
 
 
 ### Question 5 ###
