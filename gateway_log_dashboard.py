@@ -51,7 +51,7 @@ def remove_fractional_bytes_requests(df: pd.DataFrame):
 
 
 def find_recording_problem_of_latency_by_gw_version(df: pd.DataFrame):
-    tolerance_db = 0.15
+    df = df.copy()
     server_median_across_all_versions = df.groupby('server')['latency_ms'].median()
 
     # Get medians of each server with the specific gw_version into a table
@@ -61,32 +61,24 @@ def find_recording_problem_of_latency_by_gw_version(df: pd.DataFrame):
         version_median_across_all_servers = median_table[version]
 
         # Guaranteed to be median > 0 since there are no 0 latency in the tables, hence, median is strictly bigger than 0
-        version_ratio_per_server = server_median_across_all_versions / version_median_across_all_servers
+        version_ratio_per_server = server_median_across_all_versions / version_median_across_all_servers.dropna()
 
         # Latency distributes as lognorm, so log of latency distributes normal.
         log_ratio = np.log10(version_ratio_per_server)
+        power_of_ten_per_server = np.round(log_ratio)
 
-        log_ratio = log_ratio.dropna()
+        all_servers_agree = power_of_ten_per_server.nunique() == 1
+        power_of_ten = power_of_ten_per_server.iloc[0]
 
-        factor = np.round(log_ratio.median())
-        if (abs(log_ratio - factor) < tolerance_db).all():
+        if all_servers_agree and power_of_ten != 0:
             is_this_version = df['gw_version'] == version
-            df.loc[is_this_version, 'latency_ms'] *= 10 ** factor
+            df.loc[is_this_version, 'latency_ms'] *= 10 ** power_of_ten
 
     return df
 
 
 def handle_fractional_bytes_rows(df: pd.DataFrame):
     latency_cap_in_ms = 2500
-
-    fractional_mask = df['bytes'] != df['bytes'].round()
-    fraction_bytes_df = df.loc[fractional_mask, ['bytes', 'latency_ms']].copy()
-
-    print("Before handling fractional-byte rows:")
-    print(fraction_bytes_df.head())
-
-    if fraction_bytes_df.empty:
-        return df
 
     latency_impossible = df['latency_ms'] > latency_cap_in_ms
     bytes_fits_latency = df['bytes'] <= latency_cap_in_ms
