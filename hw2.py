@@ -394,8 +394,8 @@ def fix_server_names(df: pd.DataFrame):
 
 
 def drop_synthetic_requests(df: pd.DataFrame):
-    allowed_clients = ['ios', 'android', 'web', 'partner']
-    df = df.loc[df['client'].isin(allowed_clients)]
+    # allowed_clients = ['ios', 'android', 'web', 'partner']
+    # df = df.loc[df['client'].isin(allowed_clients)]
 
     # Filter out non-positive values for bytes received
     df = df[df['bytes'] > 0]
@@ -414,7 +414,7 @@ def remove_fractional_bytes_requests(df: pd.DataFrame):
 
 
 def find_recording_problem_of_latency_by_gw_version(df: pd.DataFrame):
-    tolerance_db = 0.1
+    tolerance_db = 0.15
     server_median_across_all_versions = df.groupby('server')['latency_ms'].median()
 
     # Get medians of each server with the specific gw_version into a table
@@ -445,22 +445,19 @@ def handle_fractional_bytes_rows(df: pd.DataFrame):
     fractional_mask = df['bytes'] != df['bytes'].round()
     fraction_bytes_df = df.loc[fractional_mask, ['bytes', 'latency_ms']].copy()
 
+    print("Before handling fractional-byte rows:")
+    print(fraction_bytes_df.head())
+
     if fraction_bytes_df.empty:
         return df
 
-    latency_impossible = fraction_bytes_df['latency_ms'] > latency_cap_in_ms
-    bytes_fits_latency = fraction_bytes_df['bytes'] <= latency_cap_in_ms
+    latency_impossible = df['latency_ms'] > latency_cap_in_ms
+    bytes_fits_latency = df['bytes'] <= latency_cap_in_ms
     is_swapped = latency_impossible & bytes_fits_latency
+    is_unrecoverable = latency_impossible & ~bytes_fits_latency
 
-    swapped_index = fraction_bytes_df.index[is_swapped]
-    unrecoverable_index = fraction_bytes_df.index[~is_swapped]
-
-    # Swap the values in the original DataFrame for the detected rows.
-    df.loc[swapped_index, ['bytes', 'latency_ms']] = (df.loc[swapped_index, ['latency_ms', 'bytes']].to_numpy())
-
-    # Return a DataFrame without the remaining unrecoverable candidates.
-    df = df.drop(index=unrecoverable_index)
-    return df
+    df.loc[is_swapped, ['bytes', 'latency_ms']] = df.loc[is_swapped, ['latency_ms', 'bytes']].to_numpy()
+    return df[~is_unrecoverable]
 
 
 def clean_log(df):
@@ -473,8 +470,11 @@ def clean_log(df):
       request_id, server, latency_ms holding the TRUE values. Server names must be exactly 'alpha', 'beta', 'gamma', 'delta'.
     """
 
-    processed_df = df.copy()
-    processed_df = processed_df.drop_duplicates()
+    processed_df = df.dropna(subset=['latency_ms', 'bytes', 'server', 'gw_version'])
+    processed_df = processed_df[processed_df['latency_ms'] > 0]
+    for text_column in ['server', 'gateway', 'gw_version', 'client']:
+        processed_df[text_column] = processed_df[text_column].str.strip().str.lower()
+    logs = processed_df.drop_duplicates(subset='request_id')
 
     processed_df = fix_server_names(processed_df)
     processed_df = drop_synthetic_requests(processed_df)
