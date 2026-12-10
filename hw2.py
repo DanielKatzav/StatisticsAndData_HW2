@@ -8,7 +8,7 @@ import math
 # imports
 import numpy as np
 import pandas as pd
-from scipy import stats
+from scipy import stats, optimize
 import matplotlib.pyplot as plt
 
 
@@ -410,12 +410,6 @@ def change_request_ids_for_numbers_only(df: pd.DataFrame):
     return df
 
 
-def remove_fractional_bytes_requests(df: pd.DataFrame):
-    df = df.copy()
-    df = df[df['bytes'] == df['bytes'].round()]
-    return df
-
-
 def find_recording_problem_of_latency_by_gw_version(df: pd.DataFrame):
     df = df.copy()
     server_median_across_all_versions = df.groupby('server')['latency_ms'].median()
@@ -427,7 +421,7 @@ def find_recording_problem_of_latency_by_gw_version(df: pd.DataFrame):
         version_median_across_all_servers = median_table[version]
 
         # Guaranteed to be median > 0 since there are no 0 latency in the tables, hence, median is strictly bigger than 0
-        version_ratio_per_server = server_median_across_all_versions / version_median_across_all_servers.dropna()
+        version_ratio_per_server = (server_median_across_all_versions / version_median_across_all_servers).dropna()
 
         # Latency distributes as lognorm, so log of latency distributes normal.
         log_ratio = np.log10(version_ratio_per_server)
@@ -444,6 +438,8 @@ def find_recording_problem_of_latency_by_gw_version(df: pd.DataFrame):
 
 
 def handle_fractional_bytes_rows(df: pd.DataFrame):
+    df = df.copy()
+
     latency_cap_in_ms = 2500
 
     latency_impossible = df['latency_ms'] > latency_cap_in_ms
@@ -469,15 +465,25 @@ def clean_log(df):
     processed_df = processed_df[processed_df['latency_ms'] > 0]
     for text_column in ['server', 'gateway', 'gw_version', 'client']:
         processed_df[text_column] = processed_df[text_column].str.strip().str.lower()
-    logs = processed_df.drop_duplicates(subset='request_id')
+    processed_df = processed_df.drop_duplicates(subset='request_id')
 
-    processed_df = fix_server_names(processed_df)
     processed_df = drop_synthetic_requests(processed_df)
     processed_df = change_request_ids_for_numbers_only(processed_df)
     processed_df = handle_fractional_bytes_rows(processed_df)
     processed_df = find_recording_problem_of_latency_by_gw_version(processed_df)
 
     return processed_df
+
+
+def negative_log_likelihood(params, exact_latencies, num_censored, cap):
+    mu, log_sigma = params
+    sigma = np.exp(log_sigma)
+    log_exact = np.log(exact_latencies)
+    # exact rows: lognormal log-density = normal log-density of log(x), minus log(x)
+    exact_part = stats.norm.logpdf(log_exact, loc=mu, scale=sigma).sum() - log_exact.sum()
+    # censored rows: each one adds log P(X >= cap)
+    censored_part = num_censored * stats.norm.logsf((np.log(cap) - mu) / sigma)
+    return -(exact_part + censored_part)
 
 
 def fit_lognormal(df):
@@ -489,7 +495,23 @@ def fit_lognormal(df):
     - a dict {server: (mu, sigma)} with the maximum likelihood estimates of the log-normal distribution of the latency
       of real requests to each server. Use ALL the information in the log about real requests (see the notebook).
     """
-    pass
+    clean = clean_log(df)
+    latency_cap = 2500
+
+    server_params_hat = {}
+    for server_name, rows in clean.groupby('server'):
+        latencies = rows['latency_ms'].to_numpy(dtype=float)
+        censored_data = latencies >= latency_cap
+        relevant_data = latencies[~censored_data]
+        num_censored = int(censored_data.sum())
+
+        log_relevant = np.log(relevant_data)
+        start = [log_relevant.mean(), np.log(log_relevant.std())]
+        result = optimize.minimize(negative_log_likelihood, x0=start,
+                                   args=(relevant_data, num_censored, latency_cap))
+        server_params_hat[server_name] = (float(result.x[0]), float(np.exp(result.x[1])))
+
+    return server_params_hat
 
 
 def slow_probability(df, server='gamma', t=1000.0):

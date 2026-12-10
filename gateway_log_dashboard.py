@@ -61,7 +61,7 @@ def find_recording_problem_of_latency_by_gw_version(df: pd.DataFrame):
         version_median_across_all_servers = median_table[version]
 
         # Guaranteed to be median > 0 since there are no 0 latency in the tables, hence, median is strictly bigger than 0
-        version_ratio_per_server = server_median_across_all_versions / version_median_across_all_servers.dropna()
+        version_ratio_per_server = (server_median_across_all_versions / version_median_across_all_servers).dropna()
 
         # Latency distributes as lognorm, so log of latency distributes normal.
         log_ratio = np.log10(version_ratio_per_server)
