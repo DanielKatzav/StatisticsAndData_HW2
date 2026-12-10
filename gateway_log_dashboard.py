@@ -26,43 +26,76 @@ def number_or_none(value):
 
 
 def fix_server_names(df: pd.DataFrame):
-    initial_row_count = len(df)
     df['server'] = df['server'].str.strip().str.lower()
-    valid_names = ['alpha', 'beta', 'gamma', 'delta']
-    df = df.loc[df['server'].isin(valid_names)]
-    if initial_row_count > len(df):
-        print(f"Removed {initial_row_count - df.count()} rows after cleaning server names")
-
     return df
 
-def drop_blocked_clients(df: pd.DataFrame):
+
+def drop_synthetic_requests(df: pd.DataFrame):
     allowed_clients = ['ios', 'android', 'web', 'partner']
     df = df.loc[df['client'].isin(allowed_clients)]
-    return df
 
-
-def handle_meaningless_requests(df: pd.DataFrame):
     # Filter out non-positive values for bytes received
     df = df[df['bytes'] > 0]
 
-    zero_bytes_requests = df[df['bytes'] == 0].copy()
-    with pd.option_context('display.float_format', '{:.2f}'.format):
-        print(zero_bytes_requests.drop(columns='request_num').describe())
+    return df
 
-    fractional_bytes_df = df[~np.isclose(df['bytes'], df['bytes'].round())].copy()
-
-    with pd.option_context('display.float_format', '{:.2f}'.format):
-        print(fractional_bytes_df.drop(columns='request_num').describe())
+def change_request_ids_for_numbers_only(df: pd.DataFrame):
+    df['request_num'] = df['request_id'].str.extract(r'(\d+)').astype(int)
     return df
 
 
-def handle_request_ids(df: pd.DataFrame):
-    is_id_unique = df['request_id'].is_unique
-    if not is_id_unique:
-        # Optional: inspect duplicates if they exist
-        dupes = df[df.duplicated(subset=['request_id'], keep=False)]
-        print(f"Found {len(dupes)} rows with duplicate request_ids.")
-    df['request_num'] = df['request_id'].str.extract(r'(\d+)').astype(int)
+def remove_fractional_bytes_requests(df: pd.DataFrame):
+    df = df[df['bytes'] == df['bytes'].round()]
+    return df
+
+
+def find_recording_problem_of_latency_by_gw_version(df: pd.DataFrame):
+    tolerance_db = 0.1
+    server_median_across_all_versions = df.groupby('server')['latency_ms'].median()
+
+    # Get medians of each server with the specific gw_version into a table
+    median_table = df.groupby(['server', 'gw_version'])['latency_ms'].median().unstack()
+
+    for version in median_table.columns:
+        version_median_across_all_servers = median_table[version]
+
+        # Guaranteed to be median > 0 since there are no 0 latency in the tables, hence, median is strictly bigger than 0
+        version_ratio_per_server = server_median_across_all_versions / version_median_across_all_servers
+
+        # Latency distributes as lognorm, so log of latency distributes normal.
+        log_ratio = np.log10(version_ratio_per_server)
+
+        log_ratio = log_ratio.dropna()
+
+        factor = np.round(log_ratio.median())
+        if (abs(log_ratio - factor) < tolerance_db).all():
+            is_this_version = df['gw_version'] == version
+            df.loc[is_this_version, 'latency_ms'] *= 10 ** factor
+
+    return df
+
+
+def handle_fractional_bytes_rows(df: pd.DataFrame):
+    latency_cap_in_ms = 2500
+
+    fractional_mask = df['bytes'] != df['bytes'].round()
+    fraction_bytes_df = df.loc[fractional_mask, ['bytes', 'latency_ms']].copy()
+
+    if fraction_bytes_df.empty:
+        return df
+
+    latency_impossible = fraction_bytes_df['latency_ms'] > latency_cap_in_ms
+    bytes_fits_latency = fraction_bytes_df['bytes'] <= latency_cap_in_ms
+    is_swapped = latency_impossible & bytes_fits_latency
+
+    swapped_index = fraction_bytes_df.index[is_swapped]
+    unrecoverable_index = fraction_bytes_df.index[~is_swapped]
+
+    # Swap the values in the original DataFrame for the detected rows.
+    df.loc[swapped_index, ['bytes', 'latency_ms']] = (df.loc[swapped_index, ['latency_ms', 'bytes']].to_numpy())
+
+    # Return a DataFrame without the remaining unrecoverable candidates.
+    df = df.drop(index=unrecoverable_index)
     return df
 
 
@@ -76,9 +109,10 @@ def clean_log_data(raw_df):
     processed_df = processed_df.drop_duplicates()
 
     processed_df = fix_server_names(processed_df)
-    processed_df = drop_blocked_clients(processed_df)
-    processed_df = handle_request_ids(processed_df)
-    processed_df = handle_meaningless_requests(processed_df)
+    processed_df = drop_synthetic_requests(processed_df)
+    processed_df = change_request_ids_for_numbers_only(processed_df)
+    processed_df = handle_fractional_bytes_rows(processed_df)
+    processed_df = find_recording_problem_of_latency_by_gw_version(processed_df)
 
     return processed_df
 
