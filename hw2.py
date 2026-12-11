@@ -141,6 +141,22 @@ def top_share(mean=100.0, median=60.0, q=0.2):
     return expected_value_top_percentile
 
 
+def find_root(func, left, right, rel_tol=1e-14):
+    left_is_positive = func(left) > 0
+    while right - left > rel_tol * right:
+        middle = (left + right) / 2
+        # floats can't split the interval any further
+        if middle in (left, right):
+            break
+        if (func(middle) > 0) == left_is_positive:
+            # same sign as left end: root is in the right half
+            left = middle
+        else:
+            # sign flipped: root is in the left half
+            right = middle
+    return (left + right) / 2
+
+
 def tail_crossing(mu=0.0, sigma=1.0, lam=1.0):
     """
     Returns:
@@ -166,7 +182,7 @@ def tail_crossing(mu=0.0, sigma=1.0, lam=1.0):
     while h_tag_of_x(slope_positive_x) <= 0:
         slope_positive_x *= 2
 
-    x_slope_sign_changed = optimize.brentq(h_tag_of_x, hazard_peak_x, slope_positive_x, xtol=1e-300, rtol=1e-10)
+    x_slope_sign_changed = find_root(h_tag_of_x, hazard_peak_x, slope_positive_x)
 
     if h_of_x(x_slope_sign_changed) >= 0:
         return 0.0
@@ -174,7 +190,7 @@ def tail_crossing(mu=0.0, sigma=1.0, lam=1.0):
     h_positive_x = 2 * x_slope_sign_changed
     while h_of_x(h_positive_x) <= 0:
         h_positive_x *= 2
-    x_last = optimize.brentq(h_of_x, x_slope_sign_changed, h_positive_x, xtol=1e-300, rtol=1e-10)
+    x_last = find_root(h_of_x, x_slope_sign_changed, h_positive_x)
     return x_last
 
 
