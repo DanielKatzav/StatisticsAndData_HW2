@@ -1,6 +1,6 @@
 ###### Your ID ######
-# ID1:
-# ID2:
+# ID1: 207299181
+# ID2: 203389770
 #####################
 import itertools
 import math
@@ -45,18 +45,17 @@ def exemption_cost(mu=225, sigma=55, threshold=60, households=18000, months=12):
       (under the normal model a bill can be negative; a negative bill costs nothing).
     """
 
-    randomistan_electric_bills_dist = stats.norm(loc=mu, scale=sigma)
+    if threshold <= 0:
+        return 0.0
 
-    pdf_diffs = randomistan_electric_bills_dist.pdf(threshold) - randomistan_electric_bills_dist.pdf(
-        0)
+    a, b = 0.0, threshold
 
-    cdf_diffs = randomistan_electric_bills_dist.cdf(threshold) - randomistan_electric_bills_dist.cdf(
-        0)
+    cdf_diff = stats.norm.cdf(b, mu, sigma) - stats.norm.cdf(a, mu, sigma)
+    pdf_diff = stats.norm.pdf(b, mu, sigma) - stats.norm.pdf(a, mu, sigma)
 
-    expected_value_of_exempted_bill_in_rcu = mu * cdf_diffs - pow(sigma, 2) * pdf_diffs
-    expected_total_city_cost_from_exempted = households * months * expected_value_of_exempted_bill_in_rcu
+    partial = mu * cdf_diff - sigma ** 2 * pdf_diff
 
-    return expected_total_city_cost_from_exempted
+    return float(partial * households * months)
 
 
 def clt_error(n=10, c=1.0):
@@ -130,7 +129,6 @@ def top_share(mean=100.0, median=60.0, q=0.2):
     mu, sigma = lognormal_params(mean, median)
     Y = stats.lognorm(s=sigma, loc=0, scale=np.exp(mu))
     X = stats.norm()
-    q = 0.2
 
     top_20_percent_comments_length_cutoff = Y.isf(q)
 
@@ -223,21 +221,30 @@ def hypoexp_cdf(rates=(1.0, 2.0, 3.0), t=1.0):
     Returns:
     - a float: P(X_1 + ... + X_k <= t), with an absolute error below 1e-10.
     """
-    threshold = 1e-10
     L = max(rates)
-    N_t = stats.poisson(L * t)
-    M = 1
+    new_rates = np.array(rates) / L
 
-    # Improve to binary search
-    while N_t.sf(M) > threshold:
-        M += 1
+    M_ub = int(stats.poisson.ppf(1 - 1e-12,
+                                 L * t))  # M is upper bound such that, probability is negligible (below the required error of 1e-10).
 
-    Gi_sum_cdf = convoluted_geometric_cdf(rates, L, M)
-    N_t_chances = np.array(N_t.pmf(np.arange(M + 1)))
+    index = np.arange(0, M_ub + 1)
+    sum_pmf = stats.geom.pmf(index, new_rates[0])  # PMF of the first geometric variable
 
-    # Element-wise multiplication
-    chance_to_finish_by_t = N_t_chances @ Gi_sum_cdf
-    return chance_to_finish_by_t
+    # Convolution of all geometric variables
+    for i in range(1, len(new_rates)):
+        pmf = stats.geom.pmf(index, new_rates[i])
+        sum_pmf = np.convolve(sum_pmf, pmf)[:M_ub + 1]  # slicing only the relevent..
+
+    # Convert PMF to CDF
+    sum_cdf = np.cumsum(sum_pmf)  # CUMULUTIVE ARRAY
+
+    # Poisson probabilities
+    poisson_pmf = stats.poisson.pmf(index, L * t)
+
+    # Total probability
+    prob = np.sum(poisson_pmf * sum_cdf)
+
+    return float(prob)
 
 
 def first_to_k(rates=(1.0, 2.0, 3.0), k=5):
@@ -320,6 +327,12 @@ def prob_linear_exceeds(mu, Sigma, a, c):
 
     new_std = np.sqrt(weights.transpose() @ Sigma @ weights)
 
+    if new_std == 0:
+        if new_mean > c:
+            return 1.0
+        else:
+            return 0.0
+
     X_vector = stats.norm(loc=new_mean, scale=new_std)
 
     P_linear = X_vector.sf(c)
@@ -348,6 +361,36 @@ def mle_censored_exponential(times, censored):
     return estimated_lambda
 
 
+def e_step(sequences, p_init, w_init):
+    p = np.array(p_init, dtype=float)
+    w = np.array(w_init, dtype=float)
+    response = np.zeros((len(sequences), len(w)))
+
+    for seq_index, seq in enumerate(sequences):
+        H = seq.count("H")
+        T = seq.count("T")
+        # log of  w * p^H * (1-p)^T,  for all coins at once
+        log_likelihoods = np.log(w) + H * np.log(p) + T * np.log(1 - p)
+        log_likelihoods = log_likelihoods - np.max(log_likelihoods)
+        likelihoods = np.exp(log_likelihoods)
+        response[seq_index] = likelihoods / likelihoods.sum()
+
+    return response
+
+
+def m_step(sequences, response):
+    heads = np.array([seq.count("H") for seq in sequences])
+    lengths = np.array([len(seq) for seq in sequences])
+
+    # expected heads and expected tosses of each coin
+    expected_heads = response.T @ heads
+    expected_tosses = response.T @ lengths
+
+    p_new = expected_heads / expected_tosses
+    w_new = response.mean(axis=0)
+    return p_new, w_new
+
+
 def em_coins(sequences, p_init=(0.6, 0.5), w_init=(0.5, 0.5), n_iter=10):
     """
     A mixture of coins: each sequence (a string of 'H' and 'T', possibly of different lengths) was tossed with
@@ -358,64 +401,44 @@ def em_coins(sequences, p_init=(0.6, 0.5), w_init=(0.5, 0.5), n_iter=10):
     Returns:
     - a tuple (p, w) of two 1-d numpy arrays (same order of coins as p_init).
     """
-    # Missing data is which coin was selected, otherwise, we could have estimated the Probabilities of each coin, from MLE
-    # So we need to do EM estimation because we have missing data
+    p = np.array(p_init, dtype=float)
+    w = np.array(w_init, dtype=float)
+    for n in range(n_iter):
+        response = e_step(sequences, p, w)
+        (p, w) = m_step(sequences, response)
 
-    # We start by counting the H and T in each experiment
-    H_counts = [experiment.count("H") for experiment in sequences]
-    T_counts = [experiment.count("T") for experiment in sequences]
+    return p, w
 
-    estimated_p_a = p_init[0]
-    estimated_p_b = p_init[1]
-    estimated_w_a = w_init[0]
-    estimated_w_b = w_init[1]
 
-    for i in range(n_iter):
-        H_attributed_to_coin_A = {}
-        T_attributed_to_coin_A = {}
-        H_attributed_to_coin_B = {}
-        T_attributed_to_coin_B = {}
+def e_step_gmm(x, mus_init, sigma_init, ws_init):
+    x = np.asarray(x, dtype=float)
+    response = np.zeros((len(x), len(ws_init)))
 
-        expected_sequences_sum_A = 0
-        expected_sequences_sum_B = 0
+    # one column per component: log of  w_j * N(x | mu_j, sigma)  for every point
+    for j in range(len(ws_init)):
+        response[:, j] = np.log(ws_init[j]) + stats.norm.logpdf(x, loc=mus_init[j], scale=sigma_init)
 
-        # Expectation step:
-        for experiment in range(len(sequences)):
-            experiment_Hs = H_counts[experiment]
-            experiment_Ts = T_counts[experiment]
+    # same trick as in the coins: subtract each row's max, exp, normalize
+    response = np.exp(response - response.max(axis=1, keepdims=True))
+    return response / response.sum(axis=1, keepdims=True)
 
-            likelihood_with_a = estimated_w_a * pow(estimated_p_a, experiment_Hs) * pow(1 - estimated_p_a,
-                                                                                        experiment_Ts)
-            likelihood_with_b = estimated_w_b * pow(estimated_p_b, experiment_Hs) * pow(1 - estimated_p_b,
-                                                                                        experiment_Ts)
-            total_likelihood = likelihood_with_a + likelihood_with_b
-            p_experiment_with_coin_a = likelihood_with_a / total_likelihood
-            p_experiment_with_coin_b = likelihood_with_b / total_likelihood
 
-            expected_sequences_sum_A += p_experiment_with_coin_a
-            expected_sequences_sum_B += p_experiment_with_coin_b
+def m_step_gmm(x, response):
+    x = np.asarray(x, dtype=float)
+    n_points, n_components = response.shape
 
-            H_attributed_to_coin_A[experiment] = p_experiment_with_coin_a * experiment_Hs
-            T_attributed_to_coin_A[experiment] = p_experiment_with_coin_a * experiment_Ts
-            H_attributed_to_coin_B[experiment] = p_experiment_with_coin_b * experiment_Hs
-            T_attributed_to_coin_B[experiment] = p_experiment_with_coin_b * experiment_Ts
+    ws_new = response.mean(axis=0)
+    mus_new = np.zeros(n_components)
+    total_squared_error = 0.0
 
-        # Maximization Step:
-        A_total_H = sum(H_attributed_to_coin_A.values())
-        A_total_T = sum(T_attributed_to_coin_A.values())
-        estimated_p_a = A_total_H / (A_total_H + A_total_T)
+    for j in range(n_components):
+        r_j = response[:, j]
+        mus_new[j] = np.sum(r_j * x) / np.sum(r_j)
+        total_squared_error += np.sum(r_j * (x - mus_new[j]) ** 2)
 
-        B_total_H = sum(H_attributed_to_coin_B.values())
-        B_total_T = sum(T_attributed_to_coin_B.values())
-        estimated_p_b = B_total_H / (B_total_H + B_total_T)
-
-        estimated_w_a = expected_sequences_sum_A / len(sequences)
-        estimated_w_b = expected_sequences_sum_B / len(sequences)
-
-    return (
-        np.asarray((estimated_p_a, estimated_p_b)),
-        np.asarray((estimated_w_a, estimated_w_b)),
-    )
+    # shared sigma: one pooled variance over all points and all components
+    new_sigma = float(np.sqrt(total_squared_error / n_points))
+    return mus_new, new_sigma, ws_new
 
 
 def em_gmm_shared_sigma(x, mus_init=(0.0, 5.0), sigma_init=1.0, ws_init=(0.5, 0.5), n_iter=20):
@@ -426,7 +449,14 @@ def em_gmm_shared_sigma(x, mus_init=(0.0, 5.0), sigma_init=1.0, ws_init=(0.5, 0.
     Returns:
     - a tuple (mus, sigma, ws): mus and ws are 1-d numpy arrays, sigma is a float.
     """
-    pass
+    mu = np.array(mus_init, dtype=float)
+    ws = np.array(ws_init, dtype=float)
+    sigma = sigma_init
+    for n in range(n_iter):
+        response = e_step_gmm(x, mu, sigma, ws)
+        (mu, sigma, ws) = m_step_gmm(x, response)
+
+    return (mu, sigma, ws)
 
 
 ### Question 6 ###
@@ -464,7 +494,10 @@ def find_recording_problem_of_latency_by_gw_version(df: pd.DataFrame):
         version_median_across_all_servers = median_table[version]
 
         # Guaranteed to be median > 0 since there are no 0 latency in the tables, hence, median is strictly bigger than 0
-        version_ratio_per_server = (server_median_across_all_versions / version_median_across_all_servers).dropna()
+        # version_ratio_per_server = (server_median_across_all_versions / version_median_across_all_servers).dropna()
+
+        # Check against possibility that there are many rows of incorrect recording problem, so we will not change the incorrect ones
+        version_ratio_per_server = (median_table.max(axis=1) / version_median_across_all_servers).dropna()
 
         # Latency distributes as lognorm, so log of latency distributes normal.
         log_ratio = np.log10(version_ratio_per_server)
@@ -473,7 +506,8 @@ def find_recording_problem_of_latency_by_gw_version(df: pd.DataFrame):
         all_servers_agree = power_of_ten_per_server.nunique() == 1
         power_of_ten = power_of_ten_per_server.iloc[0]
 
-        if all_servers_agree and power_of_ten != 0:
+        # if all_servers_agree and power_of_ten != 0:
+        if all_servers_agree and power_of_ten > 0:
             is_this_version = df['gw_version'] == version
             df.loc[is_this_version, 'latency_ms'] *= 10 ** power_of_ten
 
@@ -494,16 +528,7 @@ def handle_fractional_bytes_rows(df: pd.DataFrame):
     return df[~is_unrecoverable]
 
 
-def clean_log(df):
-    """
-    Input:
-    - df: a raw gateway log (pandas DataFrame, as returned by pd.read_csv on a log file).
-
-    Returns:
-    - a pandas DataFrame with ONE row per real request whose exact latency is known, and (at least) the columns
-      request_id, server, latency_ms holding the TRUE values. Server names must be exactly 'alpha', 'beta', 'gamma', 'delta'.
-    """
-
+def clean_recording_issues_from_log(df):
     processed_df = df.dropna(subset=['latency_ms', 'bytes', 'server', 'gw_version'])
     processed_df = processed_df[processed_df['latency_ms'] > 0]
     for text_column in ['server', 'gateway', 'gw_version', 'client']:
@@ -514,6 +539,26 @@ def clean_log(df):
     processed_df = change_request_ids_for_numbers_only(processed_df)
     processed_df = handle_fractional_bytes_rows(processed_df)
     processed_df = find_recording_problem_of_latency_by_gw_version(processed_df)
+    return processed_df
+
+
+def delete_2500_latency(df):
+    df = df[df["latency_ms"] != 2500]
+    return df
+
+
+def clean_log(df):
+    """
+    Input:
+    - df: a raw gateway log (pandas DataFrame, as returned by pd.read_csv on a log file).
+
+    Returns:
+    - a pandas DataFrame with ONE row per real request whose exact latency is known, and (at least) the columns
+      request_id, server, latency_ms holding the TRUE values. Server names must be exactly 'alpha', 'beta', 'gamma', 'delta'.
+    """
+
+    processed_df = clean_recording_issues_from_log(df)
+    processed_df = delete_2500_latency(processed_df)
 
     return processed_df
 
@@ -538,7 +583,7 @@ def fit_lognormal(df):
     - a dict {server: (mu, sigma)} with the maximum likelihood estimates of the log-normal distribution of the latency
       of real requests to each server. Use ALL the information in the log about real requests (see the notebook).
     """
-    clean = clean_log(df)
+    clean = clean_recording_issues_from_log(df)
     latency_cap = 2500
 
     server_params_hat = {}
@@ -572,4 +617,6 @@ def mean_latency(df, server='gamma'):
     Returns:
     - a float: the expected latency (ms) of a request to this server, under the fitted log-normal model.
     """
-    pass
+    fitted_lognorm = fit_lognormal(df)
+    mu, sigma = fitted_lognorm[server]
+    return stats.lognorm(s=sigma, loc=0, scale=np.exp(mu)).mean()
