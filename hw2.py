@@ -148,7 +148,34 @@ def tail_crossing(mu=0.0, sigma=1.0, lam=1.0):
       (rate lam). Return 0.0 if P(Y > x) > P(Z > x) for every x > 0.
       Relative error below 1e-6, also when the crossing is so far in the tails that the probabilities are below 1e-300.
     """
-    pass
+    exponential = stats.expon(scale=1 / lam)  # scale is the mean when loc=0
+    lognormal = stats.lognorm(s=sigma, loc=0, scale=np.exp(mu))
+
+    h_of_x = lambda x: lognormal.logsf(x) - exponential.logsf(x)
+    hazard_lognorm = lambda x: np.exp(lognormal.logpdf(x) - lognormal.logsf(x))
+    h_tag_of_x = lambda x: lam - hazard_lognorm(x)
+
+    t = np.linspace(-sigma - 5, 1 / sigma + 5, 20001)
+    xs = np.exp(mu + sigma * t)
+    grid = np.exp(lognormal.logpdf(xs) - lognormal.logsf(xs))
+    hazard_peak_x = xs[np.argmax(grid)]
+    if hazard_lognorm(hazard_peak_x) <= lam:
+        return 0.0
+
+    slope_positive_x = 2 * hazard_peak_x
+    while h_tag_of_x(slope_positive_x) <= 0:
+        slope_positive_x *= 2
+
+    x_slope_sign_changed = optimize.brentq(h_tag_of_x, hazard_peak_x, slope_positive_x, xtol=1e-300, rtol=1e-10)
+
+    if h_of_x(x_slope_sign_changed) >= 0:
+        return 0.0
+
+    h_positive_x = 2 * x_slope_sign_changed
+    while h_of_x(h_positive_x) <= 0:
+        h_positive_x *= 2
+    x_last = optimize.brentq(h_of_x, x_slope_sign_changed, h_positive_x, xtol=1e-300, rtol=1e-10)
+    return x_last
 
 
 ### Question 3 ###
@@ -519,7 +546,9 @@ def slow_probability(df, server='gamma', t=1000.0):
     Returns:
     - a float: P(latency > t) for a request to this server, under the fitted log-normal model (fit_lognormal).
     """
-    pass
+    fitted_lognorm = fit_lognormal(df)
+    mu, sigma = fitted_lognorm[server]
+    return stats.lognorm(s=sigma, loc=0, scale=np.exp(mu)).sf(t)
 
 
 def mean_latency(df, server='gamma'):
